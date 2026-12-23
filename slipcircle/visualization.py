@@ -45,29 +45,23 @@ def plot_slope(slope: Slope, ax=None):
     y_min = min(ys) - 1.5 * H
     x_min, x_max = min(xs), max(xs)
 
-    # Shade soil layers (top -> bottom) using cumulative layer_depths.
-    y_top_layer = max(ys)
-    for i, (layer, depth) in enumerate(zip(slope.layers, slope.layer_depths)):
-        y_bot_layer = max(ys) - depth
-        color = _LAYER_COLORS[i % len(_LAYER_COLORS)]
-        # Polygon: ground surface on top, horizontal line at y_bot_layer beneath.
-        poly_x = list(xs) + [x_max, x_min]
-        poly_y = list(ys) + [y_bot_layer, y_bot_layer]
-        if i > 0:
-            # Clip from above by previous layer bottom
-            prev_y = max(ys) - slope.layer_depths[i - 1]
-            poly_x = [x_min, x_max, x_max, x_min]
-            poly_y = [prev_y, prev_y, y_bot_layer, y_bot_layer]
-        ax.fill(poly_x, poly_y, color=color, alpha=0.55,
-                label=f"{layer.name}  c'={layer.cohesion} φ'={layer.friction_angle}")
+    # Shade soil layers between their actual interfaces.
+    x = np.linspace(x_min, x_max, 400)
+    top = np.array([slope.ground_y(v) for v in x])
+    for i, layer in enumerate(slope.layers):
+        last = i == len(slope.layers) - 1
+        bottom = np.full_like(x, y_min) if last else np.array([slope.layer_bottom(i, v) for v in x])
+        bottom = np.minimum(bottom, top)
+        ax.fill_between(x, bottom, top, color=_LAYER_COLORS[i % len(_LAYER_COLORS)], alpha=0.55,
+                        label=f"{layer.name}  c'={layer.cohesion} φ'={layer.friction_angle}")
+        top = bottom
 
     # Ground profile line
     ax.plot(xs, ys, "k-", lw=2)
 
     # Water table
-    if slope.water_table_y is not None:
-        ax.axhline(slope.water_table_y, color="#1f77b4", ls="--", lw=1.2,
-                   label=f"Water table  y={slope.water_table_y} m")
+    if slope.water_level(x_min) is not None:
+        ax.plot(x, [slope.water_level(v) for v in x], color="#1f77b4", ls="--", lw=1.2, label="Water level")
 
     ax.set_ylim(y_min, max(ys) + 0.2 * H)
     ax.set_xlim(x_min - 0.05 * (x_max - x_min), x_max + 0.05 * (x_max - x_min))

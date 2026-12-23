@@ -268,13 +268,13 @@ class TestPseudoStaticAnalysis:
     def test_newmark_displacement_positive(self):
         slope = make_slope()
         psa   = PseudoStaticAnalysis(slope, kh=0.10)
-        r = psa.newmark_displacement(FS_yield=1.0, ag_peak=0.25)
+        r = psa.newmark_displacement(ag_peak=0.25, ky=0.10)
         assert r["displacement_m"] > 0
 
     def test_newmark_no_displacement_when_ky_ge_kmax(self):
         slope = make_slope()
         psa = PseudoStaticAnalysis(slope, kh=0.30)
-        r = psa.newmark_displacement(FS_yield=1.0, ag_peak=0.20)  # kh > ag_peak
+        r = psa.newmark_displacement(ag_peak=0.20, ky=0.30)  # ky > ag_peak
         assert r["displacement_m"] == 0.0
 
     def test_seismic_result_has_kh(self):

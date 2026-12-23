@@ -15,6 +15,7 @@ class SeismicSlopeInput:
     kv: float = 0.0
     n_slices: int = 30
     ag_peak: float | None = None    # opcional: si se da, calcula desplazamiento Newmark
+    limit_m: float = 0.30           # desplazamiento tolerable (criterio de proyecto)
 
 
 @dataclass(frozen=True)
@@ -25,7 +26,8 @@ class SeismicSlopeResult:
     n_slices: int
     iterations: int
     displacement_m: float | None
-    acceptable_EC8: bool | None
+    ky: float | None
+    within_limit: bool | None
     method: str = "Pseudo-static (Bishop modified)"
 
 
@@ -43,11 +45,11 @@ def analyze(inp: SeismicSlopeInput) -> SeismicSlopeResult:
         raise GeometryError(r.get("error", "Superficie invalida"))
 
     disp = None
-    acceptable = None
+    ky = None
+    within = None
     if inp.ag_peak is not None:
-        nm = psa.newmark_displacement(FS_yield=1.0, ag_peak=inp.ag_peak)
-        disp = float(nm["displacement_m"])
-        acceptable = bool(nm.get("acceptable_EC8", disp < 0.30))
+        nm = psa.newmark_displacement(ag_peak=inp.ag_peak, surface=surface, limit_m=inp.limit_m)
+        disp, ky, within = nm["displacement_m"], nm["ky"], nm["within_limit"]
 
     return SeismicSlopeResult(
         FS=float(r["FS"]),
@@ -56,5 +58,6 @@ def analyze(inp: SeismicSlopeInput) -> SeismicSlopeResult:
         n_slices=int(r["n_slices"]),
         iterations=int(r["iterations"]),
         displacement_m=disp,
-        acceptable_EC8=acceptable,
+        ky=ky,
+        within_limit=within,
     )

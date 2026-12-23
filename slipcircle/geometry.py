@@ -3,8 +3,7 @@ geometry.py — Slope geometry and circular failure surface discretization.
 """
 from __future__ import annotations
 import numpy as np
-from dataclasses import dataclass, field
-from math import sqrt, sin, cos, tan, atan2, pi, radians, degrees
+from dataclasses import dataclass, replace
 from .soil_profile import SoilLayer
 
 
@@ -54,6 +53,9 @@ class Slope:
         bottom of layer i is the horizontal line y = -layer_depths[i] (a negative
         value puts it above the datum). Use it for horizontal strata under a
         sloping surface, e.g. an embankment on soft ground: ``layer_depths=[0, 20]``.
+    water_model : HorizontalWaterTable | PiezometricLine | RuModel | None
+        Pore pressure model used by every method. Takes precedence over
+        ``water_table_y``.
 
     Examples
     --------
@@ -70,6 +72,7 @@ class Slope:
     water_table_y: float | None = None
     surcharge: float = 0.0
     layer_reference: str = "surface"
+    water_model: object | None = None
 
     def __post_init__(self) -> None:
         if len(self.layers) != len(self.layer_depths):
@@ -89,6 +92,37 @@ class Slope:
     @property
     def height(self) -> float:
         return self.crest[1] - self.toe[1]
+
+    def _face_range(self) -> tuple[int, int]:
+        """Índices del primer y del último punto de la cara del talud.
+
+        Son cara los tramos con al menos un cuarto de la pendiente máxima, de modo que
+        el terreno llano (o casi) delante del pie y detrás de la coronación no cuenta.
+        """
+        dx = np.diff(self._profile_arr[:, 0])
+        dy = np.diff(self._profile_arr[:, 1])
+        grad = dy / np.maximum(dx, 1e-9)
+        if grad.size == 0 or grad.max() <= 0.0:
+            return 0, len(self._profile_arr) - 1
+        face = np.nonzero(grad >= 0.25 * grad.max())[0]
+        return int(face[0]), int(face[-1]) + 1
+
+    @property
+    def face_toe(self) -> tuple[float, float]:
+        """Pie de la cara del talud; ``toe`` es el primer punto del perfil."""
+        return tuple(self._profile_arr[self._face_range()[0]].tolist())
+
+    @property
+    def face_crest(self) -> tuple[float, float]:
+        """Borde de coronación de la cara; ``crest`` es el último punto del perfil."""
+        return tuple(self._profile_arr[self._face_range()[1]].tolist())
+
+    def mirrored(self) -> "Slope":
+        """Talud reflejado (x → −x). Los métodos suponen que el terreno asciende hacia +x."""
+        model = self.water_model
+        if model is not None and hasattr(model, "mirrored"):
+            model = model.mirrored()
+        return replace(self, profile=[(-x, y) for x, y in reversed(self.profile)], water_model=model)
 
     def ground_y(self, x: float) -> float:
         """Interpolate ground surface elevation at horizontal position x."""
@@ -127,11 +161,46 @@ class Slope:
                 return layer
         return self.layers[-1]
 
+    def layer_bottom(self, i: int, x: float) -> float:
+        """Cota de la base del estrato ``i`` en la abscisa ``x``."""
+        if self.layer_reference == "elevation":
+            return -self.layer_depths[i]
+        return self.ground_y(x) - self.layer_depths[i]
+
+    def water_level(self, x: float) -> float | None:
+        """Cota del agua en ``x``; None si está seco o si el modelo es r_u."""
+        if self.water_model is None:
+            return self.water_table_y
+        level = getattr(self.water_model, "y_w", None)
+        return float(level(x)) if callable(level) else level
+
+    def column_weight(self, x: float, y_bot: float) -> float:
+        """Peso del suelo por unidad de anchura [kPa] entre ``y_bot`` y el terreno.
+
+        Cada estrato pesa con su propio γ, y con γ_sat por debajo del agua. El último
+        estrato se prolonga indefinidamente hacia abajo.
+        """
+        top = self.ground_y(x)
+        water = self.water_level(x)
+        total = 0.0
+        for i, layer in enumerate(self.layers):
+            last = i == len(self.layers) - 1
+            bottom = y_bot if last else max(y_bot, self.layer_bottom(i, x))
+            if bottom < top:
+                wet = 0.0 if water is None else min(max(water - bottom, 0.0), top - bottom)
+                total += layer.unit_weight * (top - bottom - wet) + layer.sat_unit_weight * wet
+                top = bottom
+        return total
+
     def pore_pressure(self, x: float, y: float) -> float:
         """
         Pore pressure u [kPa] at point (x, y).
         If water table defined: u = γw × max(0, yw - y)
         """
+        if self.water_model is not None:
+            if hasattr(self.water_model, "u_from_column"):
+                return float(self.water_model.u_from_column(self.column_weight(x, y)))
+            return float(self.water_model.u(x, y))
         gamma_w = 9.81  # kN/m³
         if self.water_table_y is None:
             return 0.0
@@ -169,67 +238,9 @@ class Slope:
 
         Returns
         -------
-        list of dicts, each with: x_mid, width, alpha_rad, height, weight,
-                                   cohesion, phi_rad, u, N, T
+        list of slice dicts, see :mod:`slipcircle.slices`.
         """
-        cx, cy, R = surface.cx, surface.cy, surface.R
-
-        # Find entry and exit angles of circle with ground surface
-        # Entry: left intersection (toe side)
-        # Exit: right intersection (crest side)
-        # x range where the circle is below ground (ground extended horizontally
-        # beyond the profile ends, see circle_ground_extent)
-        extent = self.circle_ground_extent(surface)
-        if extent is None:
-            return []
-        x_left, x_right = extent
-
-        x_mids = np.linspace(x_left, x_right, n_slices + 1)
-        slices = []
-
-        for i in range(n_slices):
-            xL = x_mids[i]
-            xR = x_mids[i + 1]
-            xm = 0.5 * (xL + xR)
-            dx = xR - xL
-
-            # Top of slice = ground surface
-            y_top = self.ground_y(xm)
-
-            # Bottom of slice = circle at xm
-            disc = R**2 - (xm - cx)**2
-            if disc < 0:
-                continue
-            y_bot = cy - sqrt(disc)
-
-            if y_top <= y_bot:
-                continue  # slice has no height
-
-            h = y_top - y_bot  # slice height
-
-            # Slice base angle alpha (angle of base to horizontal)
-            alpha_rad = atan2(xm - cx, cy - y_bot)  # sin(alpha) = (xm-cx)/R
-
-            # Unit weight of soil in this slice
-            soil = self.layer_at_depth(y_bot, x=xm)
-            gamma = soil.unit_weight
-
-            # Weight
-            W = gamma * h * dx + (self.surcharge * dx if self.surcharge_applies(xm) else 0.0)
-
-            # Pore pressure at base
-            u = self.pore_pressure(xm, y_bot)
-
-            slices.append({
-                "x_mid": xm,
-                "width": dx,
-                "alpha_rad": alpha_rad,
-                "height": h,
-                "weight_kN": W,
-                "cohesion": soil.cohesion,
-                "phi_rad": soil.phi_rad,
-                "u_kPa": u,
-                "layer": soil.name,
-            })
-
-        return slices
+        # Una sola discretización para todos los métodos: hasta la 1.3.2 esta copia
+        # ignoraba r_u y Bishop, Janbu y el pseudo-estático daban el FS en seco.
+        from .slices import slices_from_circle
+        return slices_from_circle(self, surface, n_slices)

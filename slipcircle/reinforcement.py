@@ -40,54 +40,53 @@ class GeosyntheticLayer:
     y : float            elevation [m]
     x_left, x_right : float   horizontal extent [m]
     T_allow : float      long-term design tensile strength [kN/m]
-    tau_bond : float     pull-out bond strength per unit area [kPa]
+    tau_bond : float     pull-out bond strength per unit area [kPa]. It is used as
+        given: reduce it yourself where the overburden is low.
+    facing_capacity : float   connection strength at the face [kN/m]; 0 (default)
+        if the layer simply ends there.
     """
     y: float
     x_left: float
     x_right: float
     T_allow: float
     tau_bond: float = 30.0
+    facing_capacity: float = 0.0
 
-    def design_force(self, x_intersect: float, sigma_n: float) -> float:
+    def design_force(self, x_intersect: float, sigma_n: float | None = None) -> float:
         """
         Design force per metre run available at the intersection.
 
-        Pull-out from the upslope (anchored) side:
-            T_po = 2 · tau_bond · L_embed   (two faces)
-        with mobilised friction limited by normal stress: tau = min(tau_bond, sigma_n·mu).
+        The slope rises towards +x, so the resisting ground is to the right of the
+        crossing and the sliding mass to the left. The layer can pull out of either:
+            T = min(T_allow, 2·tau·L_right, facing_capacity + 2·tau·L_left)
+        ``sigma_n`` is kept for compatibility and has no effect.
         """
-        # Embedment lengths on either side of the slip line
-        L_left = max(0.0, x_intersect - self.x_left)
-        L_right = max(0.0, self.x_right - x_intersect)
-        L_anchored = max(L_left, L_right)  # whichever side is "behind" the slip
-        T_po = 2.0 * self.tau_bond * L_anchored
-        return float(min(self.T_allow, T_po))
+        behind = 2.0 * self.tau_bond * max(0.0, self.x_right - x_intersect)
+        front = self.facing_capacity + 2.0 * self.tau_bond * max(0.0, x_intersect - self.x_left)
+        return float(min(self.T_allow, behind, front))
 
     def intersect_circle(self, surf: CircularSurface) -> float | None:
-        """Return x of intersection with the layer line; None if no crossing."""
+        """x where the layer leaves the sliding mass towards the resisting ground.
+
+        That is the right-hand crossing, ``cx + dx``. At the left-hand one (toe side)
+        the layer is anchored ahead of the mass and does not hold it back.
+        """
         disc = surf.R ** 2 - (self.y - surf.cy) ** 2
-        if disc < 0:
+        if disc < 0 or self.y >= surf.cy:
             return None
-        dx = sqrt(disc)
-        cand = [surf.cx - dx, surf.cx + dx]
-        for x in cand:
-            if self.x_left - 1e-6 <= x <= self.x_right + 1e-6:
-                return float(x)
-        return None
+        x = surf.cx + sqrt(disc)
+        return float(x) if self.x_left - 1e-6 <= x <= self.x_right + 1e-6 else None
 
     def intersect_polyline(self, polyline) -> float | None:
-        """Return x of intersection with a non-circular polyline slip surface."""
+        """Same crossing as :meth:`intersect_circle`: the last one where the surface rises."""
         pts = np.asarray(polyline, dtype=float)
-        for i in range(len(pts) - 1):
-            x1, y1 = float(pts[i, 0]), float(pts[i, 1])
-            x2, y2 = float(pts[i + 1, 0]), float(pts[i + 1, 1])
-            if (y1 - self.y) * (y2 - self.y) <= 0.0 and abs(y2 - y1) > 1e-12:
-                t = (self.y - y1) / (y2 - y1)
-                if -1e-6 <= t <= 1.0 + 1e-6:
-                    xi = x1 + t * (x2 - x1)
-                    if self.x_left - 1e-6 <= xi <= self.x_right + 1e-6:
-                        return float(xi)
-        return None
+        found = None
+        for (x1, y1), (x2, y2) in zip(pts, pts[1:]):
+            if y1 <= self.y <= y2 and y2 - y1 > 1e-12:
+                xi = float(x1 + (self.y - y1) / (y2 - y1) * (x2 - x1))
+                if self.x_left - 1e-6 <= xi <= self.x_right + 1e-6:
+                    found = xi
+        return found
 
 
 @dataclass
@@ -100,9 +99,11 @@ class SoilNail:
     x_head, y_head : float   head coordinates [m]
     inclination_deg : float  positive = pointing down into the slope
     length : float           total length [m]
-    T_allow : float          tensile/yield capacity [kN]
+    T_allow : float          tensile/yield capacity of ONE nail [kN]
     bond_stress : float      grout-soil bond [kPa]
     diameter : float         hole diameter [m]
+    spacing_h : float        horizontal spacing between nails of the row [m]. The
+        analysis is per metre run, so the force per nail is divided by it.
     """
     x_head: float
     y_head: float
@@ -111,6 +112,11 @@ class SoilNail:
     T_allow: float
     bond_stress: float = 80.0
     diameter: float = 0.10
+    spacing_h: float = 1.0
+
+    def __post_init__(self) -> None:
+        if self.spacing_h <= 0:
+            raise ValueError("spacing_h must be > 0")
 
     @property
     def tip(self) -> tuple[float, float]:
@@ -122,7 +128,7 @@ class SoilNail:
         """
         Return (x_int, y_int, L_anchored) where L_anchored is the bar length
         beyond the slip surface (from intersection to tip).  Returns None if
-        the bar does not intersect.
+        the tip does not leave the sliding mass.
         """
         a = np.radians(self.inclination_deg)
         dx, dy = cos(a), -sin(a)
@@ -137,20 +143,20 @@ class SoilNail:
         if disc < 0:
             return None
         rt = sqrt(disc)
-        ts = sorted([(-B - rt) / (2 * A), (-B + rt) / (2 * A)])
-        for t in ts:
-            if 0.0 <= t <= self.length:
-                xi = self.x_head + t * dx
-                yi = self.y_head + t * dy
-                L_beyond = self.length - t
-                return (float(xi), float(yi), float(L_beyond))
-        return None
+        t = (-B + rt) / (2 * A)  # exit crossing: beyond it the bar is in resisting ground
+        if not 0.0 <= t <= self.length:
+            return None
+        return (float(self.x_head + t * dx), float(self.y_head + t * dy), float(self.length - t))
 
     def intersect_polyline(self, polyline) -> tuple[float, float, float] | None:
         """Return (x_int, y_int, L_anchored) for intersection with a polyline slip surface."""
         pts = np.asarray(polyline, dtype=float)
         a = np.radians(self.inclination_deg)
         dx, dy = cos(a), -sin(a)
+        tip_x, tip_y = self.tip
+        if pts[0, 0] <= tip_x <= pts[-1, 0] and tip_y > np.interp(tip_x, pts[:, 0], pts[:, 1]):
+            return None  # the tip stays inside the sliding mass
+        t_exit = None
         for i in range(len(pts) - 1):
             x1, y1 = float(pts[i, 0]), float(pts[i, 1])
             x2, y2 = float(pts[i + 1, 0]), float(pts[i + 1, 1])
@@ -162,14 +168,16 @@ class SoilNail:
             t = (rx * sy - ry * sx) / denom
             u = (rx * dy - ry * dx) / denom
             if 0.0 <= t <= self.length and -1e-6 <= u <= 1.0 + 1e-6:
-                xi = self.x_head + t * dx
-                yi = self.y_head + t * dy
-                return (float(xi), float(yi), float(self.length - t))
-        return None
+                t_exit = t if t_exit is None else max(t_exit, t)
+        if t_exit is None:
+            return None
+        return (float(self.x_head + t_exit * dx), float(self.y_head + t_exit * dy),
+                float(self.length - t_exit))
 
     def design_force(self, L_beyond: float) -> float:
+        """Force per metre run [kN/m]: capacity of one nail divided by ``spacing_h``."""
         T_po = pi * self.diameter * self.bond_stress * L_beyond
-        return float(min(self.T_allow, T_po))
+        return float(min(self.T_allow, T_po) / self.spacing_h)
 
 
 def reinforcement_moment(reinforcements: Iterable, surface: CircularSurface,
@@ -188,9 +196,7 @@ def reinforcement_moment(reinforcements: Iterable, surface: CircularSurface,
             xi = r.intersect_circle(surface)
             if xi is None:
                 continue
-            # Approx overburden normal stress at the layer (simplified)
-            sigma_n = (slope.ground_y(xi) - r.y) * 18.0
-            T = r.design_force(xi, sigma_n)
+            T = r.design_force(xi)
             arm = abs(surface.cy - r.y)  # horizontal T => vertical arm
             M += T * arm
         elif isinstance(r, SoilNail):
@@ -221,8 +227,7 @@ def reinforcement_moment_polyline(
             xi = r.intersect_polyline(polyline)
             if xi is None:
                 continue
-            sigma_n = max(0.0, (slope.ground_y(xi) - r.y) * 18.0)
-            T = r.design_force(xi, sigma_n)
+            T = r.design_force(xi)
             arm = max(abs(y_ref - r.y), 1.0)
             M += T * arm
         elif isinstance(r, SoilNail):

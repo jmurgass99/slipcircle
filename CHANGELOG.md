@@ -1,5 +1,23 @@
 # Changelog
 
+## 1.4.0 — 2026-12-23
+
+Correcciones que cambian resultados. Los valores de contraste están en `tests/test_auditoria_2026_12.py`.
+
+- Peso de las dovelas: cada estrato pesa con su γ (y con `sat_unit_weight` bajo el agua). Antes toda la columna usaba el γ del estrato de la base; en un terraplén sobre arcilla blanda el FS salía hasta un 26 % alto.
+- Dovelas: se añade un borde donde la superficie de rotura cambia de estrato; antes el FS saltaba varios puntos porcentuales según `n_slices`.
+- r_u: Bishop, Janbu simplificado y el pseudo-estático lo ignoraban. Fredlund y Krahn con r_u = 0,25: Bishop daba 2,076 (publicado 1,766).
+- `Slope.water_model`: la línea piezométrica y `RuModel` llegan ya a todos los métodos.
+- Janbu simplificado: faltaba un cos α en el denominador y f0 era constante. Ahora f0 = 1 + b1·[d/L − 1,4·(d/L)²]. ACADS 1(a) da 0,99 (publicado 0,990).
+- Búsqueda: usa el pie y la coronación de la cara del talud, no los extremos del perfil; `require_toe_exit` pasa a `False`; refina con Nelder-Mead; avisa con `limited_by_depth`. ACADS 1(a) con terreno llano delante del pie: 1,22 → 0,98.
+- `newmark_displacement(ag_peak, surface=... | ky=...)`: calcula k_y sobre la superficie. Antes usaba el k_h del análisis y no dependía del talud. **Cambia la firma**: desaparecen `FS_yield` y `duration`.
+- `from_ec8` avisa si r ≠ 1: ese factor es de muros de contención.
+- Geosintéticos: solo cuenta el corte del lado resistente, con el anclaje de ese lado y el de la masa deslizante (`facing_capacity`). Bulones: anclaje desde el corte de salida y fuerza por metro según `spacing_h`.
+- API: `layer_reference`, `piezometric_line` y `limit_m`.
+- **Desaparecen** `acceptable_EC7` (solo comparaba FS ≥ 1,5) y `acceptable_EC8` (ahora `within_limit`, con límite explícito).
+- `design_drains` avisa de que su fórmula no tiene fuente verificada.
+- `Slope.mirrored()`, y los dibujos muestran las interfaces reales entre estratos.
+
 ## 1.3.2 — 2026-11-02
 
 - `MorgensternPriceAnalysis`: con f(x) variable el método usaba la resultante Q_i de Spencer con una inclinación θ_i

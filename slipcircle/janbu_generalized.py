@@ -118,8 +118,7 @@ class JanbuGeneralizedAnalysis:
                 xi = r.intersect_circle(surface) if is_circ else r.intersect_polyline(surface)
                 if xi is None:
                     continue
-                sigma_n = max(0.0, (self.slope.ground_y(xi) - r.y) * 18.0)
-                T = r.design_force(xi, sigma_n)
+                T = r.design_force(xi)
                 H += T
             elif isinstance(r, SoilNail):
                 hit = r.intersect_circle(surface) if is_circ else r.intersect_polyline(surface)

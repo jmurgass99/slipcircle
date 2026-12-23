@@ -1,9 +1,9 @@
-"""Drenes horizontales en un talud: número de drenes y tiempo de descenso (ecuación de Casagrande simplificada).
+"""Drenes horizontales en un talud: número de drenes y tiempo de descenso (fórmula sin fuente verificada).
 
 Talud de 12 m con permeabilidades de 10⁻⁷ a 10⁻⁵ m/s, drenes de 15 m cada 5 m, objetivo
 de bajar el nivel 3 m. `design_drains` da el caudal por dren Q = k·H·L·f y el número de drenes
 para evacuar el caudal objetivo; `time_to_drawdown_s` estima el tiempo de descenso a una
-distancia dada (Theis simplificado). Son fórmulas de anteproyecto: el proyecto de drenaje se
+distancia dada (Theis simplificado). No dimensiones con ellas: el proyecto de drenaje se
 hace con red de flujo o modelo numérico.
 
 Ejecutar:  python examples/horizontal_drains_casagrande_design.py

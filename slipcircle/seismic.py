@@ -8,9 +8,12 @@ Reference:
 """
 from __future__ import annotations
 import numpy as np
-from dataclasses import dataclass
-from math import sin, cos, tan, sqrt, pi
-from .bishop import BishopAnalysis
+import warnings
+from dataclasses import dataclass, replace
+from math import sin, cos, tan, log10
+
+from scipy.optimize import brentq
+
 from .geometry import Slope, CircularSurface
 
 
@@ -31,12 +34,9 @@ class PseudoStaticAnalysis:
     n_slices : int
     tol : float  convergence tolerance
 
-    EC8-5 §4.1.3.1 recommendations:
-        kh = α · S / (2·r)   where:
-            α = ag/g (PGA ratio)
-            S = soil factor
-            r = 1 for displacement < 30 mm (conservative)
-            r = 1.5 for displacement < 20 cm (relaxed)
+    EN 1998-5 §4.1.3.3: F_H = 0,5·α·S·W, that is kh = 0,5·α·S with α = ag/g and S
+    the soil factor; F_V = ±0,5·F_H (±0,33·F_H if avg/ag <= 0,6). The reduction
+    factor r of §7.3.2.2 is for retaining walls, not for slopes.
     """
     slope: Slope
     kh: float
@@ -55,10 +55,14 @@ class PseudoStaticAnalysis:
         ----------
         ag : float  PGA [g] (e.g. 0.15 for moderate seismicity)
         S  : float  soil factor (EC8 Table 3.2)
-        r  : float  reduction factor (1.0 or 1.5)
+        r  : float  must be 1.0 for slopes; other values lower kh below §4.1.3.3
         """
+        if r != 1.0:
+            warnings.warn("el factor r de EN 1998-5 §7.3.2.2 es de muros de contención; en taludes "
+                          "(§4.1.3.3) k_h = 0,5·α·S. Con r > 1 el resultado queda del lado inseguro.",
+                          UserWarning, stacklevel=2)
         kh = ag * S / (2 * r)
-        kv = 0.5 * kh  # typical EC8-5 recommendation
+        kv = 0.5 * kh  # avg/ag > 0,6
         return cls(slope=slope, kh=kh, kv=kv, n_slices=n_slices)
 
     def factor_of_safety(self, surface: CircularSurface) -> dict:
@@ -117,6 +121,7 @@ class PseudoStaticAnalysis:
             "kv": self.kv,
             "n_slices": len(slices),
             "iterations": iteration + 1,
+            "converged": abs(FS - FS_old) < self.tol,
         }
 
     @staticmethod
@@ -176,9 +181,28 @@ class PseudoStaticAnalysis:
             "ky_g": ky_g,
         }
 
-    def newmark_displacement(self, FS_yield: float,
-                              ag_peak: float,
-                              duration: float = 15.0) -> dict:
+    def yield_coefficient(self, surface: CircularSurface) -> float:
+        """k_y: k_h que lleva a FS = 1 la superficie dada, con k_v = 0.
+
+        Devuelve 0 si la superficie ya es inestable sin sismo.
+        """
+        def excess(kh: float) -> float:
+            r = replace(self, kh=kh, kv=0.0).factor_of_safety(surface)
+            if r["FS"] is None:
+                raise ValueError(r["error"])
+            return r["FS"] - 1.0
+
+        if excess(0.0) <= 0.0:
+            return 0.0
+        hi = 1.0
+        while excess(hi) > 0.0:
+            hi *= 2.0
+            if hi > 64.0:
+                raise ValueError("no se alcanza FS = 1 con k_h <= 64")
+        return float(brentq(excess, 0.0, hi, xtol=1e-5))
+
+    def newmark_displacement(self, ag_peak: float, surface: CircularSurface | None = None,
+                             ky: float | None = None, limit_m: float = 0.30) -> dict:
         """
         Estimate Newmark sliding block displacement [m].
 
@@ -187,36 +211,30 @@ class PseudoStaticAnalysis:
 
         Parameters
         ----------
-        FS_yield : float  static FS at yield threshold (≈ FS from pseudo-static = 1.0)
-        ag_peak  : float  PGA [g]
-        duration : float  strong motion duration [s]
+        ag_peak : float  peak acceleration of the sliding mass [g]
+        surface : CircularSurface  slip surface from which k_y is computed (FS = 1)
+        ky : float  yield coefficient [g], instead of ``surface``
+        limit_m : float  tolerable displacement [m]. It is a project criterion:
+            0.30 m is only a default, not a value taken from EN 1998-5.
 
         Returns
         -------
-        dict with estimated displacement [m] and acceptability.
+        dict with estimated displacement [m] and ``within_limit``. The displacement
+        is None if the slope is unstable without earthquake (k_y = 0).
         """
-        ky = self.kh  # yield acceleration
-        kmax = ag_peak
-        if kmax <= 0 or ky >= kmax:
-            return {"displacement_m": 0.0,
-                    "note": "ky >= kmax → no sliding"}
-
-        import math
-        ratio = ky / kmax
-        log_D = 0.90 + math.log10((1 - ratio)**2.53 * ratio**(-1.09))
-        D_cm = 10 ** log_D
-        D_m  = D_cm / 100
-
-        # EC8-5 §4.1.3: D < 3 cm → r=2 acceptable; < 30 cm → r=1.5
-        acceptable = D_m < 0.30  # 30 cm limit
-
-        return {
-            "method": "Newmark (Ambraseys-Menu)",
-            "ky": ky,
-            "kmax": kmax,
-            "ratio_ky_kmax": round(ratio, 4),
-            "displacement_m": round(D_m, 4),
-            "displacement_cm": round(D_cm, 2),
-            "acceptable_EC8": acceptable,
-            "note": "< 30 cm limit per EC8-5" if acceptable else "⚠ > 30 cm — redesign"
-        }
+        if ky is None:
+            if surface is None:
+                raise ValueError("indica surface o ky: k_h del análisis no es la aceleración de fluencia")
+            ky = self.yield_coefficient(surface)
+        out = {"method": "Newmark (Ambraseys-Menu)", "ky": ky, "kmax": ag_peak, "limit_m": limit_m}
+        if ky <= 0.0:
+            return {**out, "displacement_m": None, "displacement_cm": None, "within_limit": False,
+                    "note": "FS <= 1 sin sismo: el talud es inestable y la formula no aplica"}
+        if ag_peak <= 0.0 or ky >= ag_peak:
+            return {**out, "displacement_m": 0.0, "displacement_cm": 0.0, "within_limit": True,
+                    "note": "ky >= kmax: sin deslizamiento"}
+        ratio = ky / ag_peak
+        D_m = 10 ** (0.90 + log10((1 - ratio) ** 2.53 * ratio ** -1.09)) / 100
+        return {**out, "ratio_ky_kmax": round(ratio, 4), "displacement_m": round(D_m, 4),
+                "displacement_cm": round(100 * D_m, 2), "within_limit": D_m <= limit_m,
+                "note": "estimacion mediana de cribado"}

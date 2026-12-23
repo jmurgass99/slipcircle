@@ -16,7 +16,7 @@ class SlipSearchInput:
     n_cy: int = 8
     n_R: int = 6
     max_depth_below_toe: float = 0.5
-    require_toe_exit: bool = True
+    require_toe_exit: bool = False
 
 
 @dataclass(frozen=True)
@@ -27,7 +27,7 @@ class SlipSearchResult:
     R: float
     n_surfaces_tried: int
     n_valid: int
-    acceptable_EC7: bool
+    limited_by_depth: bool
     method: str = "Bishop Simplified (grid search)"
 
 
@@ -51,5 +51,5 @@ def analyze(inp: SlipSearchInput) -> SlipSearchResult:
         R=float(surf["R"]),
         n_surfaces_tried=int(r["n_surfaces_tried"]),
         n_valid=int(r["n_valid"]),
-        acceptable_EC7=bool(r["acceptable_EC7"]),
+        limited_by_depth=bool(r["limited_by_depth"]),
     )

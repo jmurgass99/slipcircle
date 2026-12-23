@@ -26,6 +26,8 @@ def _slope_from_dict(d: dict) -> SlopeSpec:
         profile=profile, layers=layers,
         water_table_y=d.get("water_table_y"),
         surcharge=d.get("surcharge", 0.0),
+        layer_reference=d.get("layer_reference", "surface"),
+        piezometric_line=tuple(tuple(p) for p in d["piezometric_line"]) if d.get("piezometric_line") else None,
     )
 
 
@@ -135,7 +137,7 @@ def api_critical_slip(payload: dict) -> dict:
             n_cy=int(payload.get("n_cy", 8)),
             n_R=int(payload.get("n_R", 6)),
             max_depth_below_toe=float(payload.get("max_depth_below_toe", 0.5)),
-            require_toe_exit=bool(payload.get("require_toe_exit", True)),
+            require_toe_exit=bool(payload.get("require_toe_exit", False)),
         )
         return slip_search.analyze(inp).__dict__
     except Exception as exc:
@@ -154,6 +156,7 @@ def api_seismic(payload: dict) -> dict:
             kv=float(payload.get("kv", 0.0)),
             n_slices=int(payload.get("n_slices", 30)),
             ag_peak=payload.get("ag_peak"),
+            limit_m=float(payload.get("limit_m", 0.30)),
         )
         return seismic_slope.analyze(inp).__dict__
     except Exception as exc:
