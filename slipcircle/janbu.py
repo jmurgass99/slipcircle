@@ -24,7 +24,7 @@ def janbu_f0(slope: Slope, slices: list[dict]) -> float:
     y1, y2 = slope.ground_y(x1), slope.ground_y(x2)
     L = hypot(x2 - x1, y2 - y1)
     d = max(((y2 - y1) * (s["x_mid"] - x1) - (x2 - x1) * (s["y_bot"] - y1)) / L for s in slices)
-    ratio = max(d, 0.0) / L
+    ratio = min(max(d, 0.0) / L, 1 / 2.8)  # the fit peaks there; beyond it f0 would fall
     if not any(s["phi_rad"] > 0 for s in slices):
         b1 = 0.69
     elif not any(s["cohesion"] > 0 for s in slices):
@@ -65,8 +65,9 @@ class JanbuAnalysis:
             If None, computed from the d/L ratio of the slip surface, see janbu_f0.
 
         Janbu Simplified Eq. (horizontal force equilibrium):
-          FS = f0 · Σ [c'·b + (W - u·b)·tan(φ')] / nα  /  Σ W·tan(α)
-          nα = cos²(α) · [1 + tan(α)·tan(φ')/FS]
+          F0 = Σ [c'·b + (W - u·b)·tan(φ')] / nα  /  Σ W·tan(α)
+          nα = cos²(α) · [1 + tan(α)·tan(φ')/F0]
+          FS = f0 · F0   (f0 multiplies the converged F0; it does not enter nα)
         """
         # For circular surfaces, use same slice discretization
         from .geometry import CircularSurface
@@ -136,10 +137,12 @@ class JanbuAnalysis:
 
             if abs(H_d) < 1e-10:
                 break
-            FS = correction_f0 * (num + H_reinf) / H_d
+            FS = (num + H_reinf) / H_d
             if abs(FS - FS_old) < tol:
                 converged = True
                 break
+
+        FS *= correction_f0
 
         return {
             "method": "Janbu Simplified",

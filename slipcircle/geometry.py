@@ -213,18 +213,28 @@ class Slope:
         The ground beyond the first and last profile points continues horizontally
         (``ground_y`` clamps), so a deep circle that exits beyond the toe keeps the
         soil wedge on that side instead of being cut at the end of the profile.
+
+        A circle can go below ground in several separate stretches: on a face steeper
+        than about 60° the critical arc leaves through the toe and its extension dips
+        again under the level ground in front. That lens does not slide with the mass,
+        so only the stretch with the largest driving moment is kept.
         Returns None if the circle never goes below ground.
         """
         cx, cy, R = surface.cx, surface.cy, surface.R
         xs = np.linspace(cx - R, cx + R, n_probe)
+        vertices = self._profile_arr[:, 0]
+        xs = np.union1d(xs, vertices[(vertices > cx - R) & (vertices < cx + R)])
         yb = cy - np.sqrt(np.maximum(R * R - (xs - cx) ** 2, 0.0))
         yt = np.interp(xs, self._profile_arr[:, 0], self._profile_arr[:, 1])
-        below = np.nonzero(yt - yb > 1e-9)[0]
+        h = yt - yb
+        below = np.nonzero(h > 1e-6 * R)[0]
         if below.size == 0:
             return None
-        step = xs[1] - xs[0]
-        x_lo = max(cx - R, float(xs[below[0]]) - step)
-        x_hi = min(cx + R, float(xs[below[-1]]) + step)
+        runs = np.split(below, np.nonzero(np.diff(below) > 1)[0] + 1)
+        dx = np.gradient(xs)
+        run = max(runs, key=lambda i: float(np.sum(h[i] * (xs[i] - cx) * dx[i])))
+        x_lo = float(xs[max(run[0] - 1, 0)])
+        x_hi = float(xs[min(run[-1] + 1, len(xs) - 1)])
         return x_lo, x_hi
 
     def surcharge_applies(self, x: float) -> bool:

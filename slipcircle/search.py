@@ -79,6 +79,8 @@ class CriticalSurfaceSearch:
         H = self._height()
         if R <= 0 or cy <= self.slope.ground_y(cx) + 0.1:
             return None
+        if cy < self.slope.ground_y(cx + R):
+            return None  # el arco no llega al terreno: quedaría un corte vertical sin resistencia
         if cy - R < toe_y - self.max_depth_below_toe * H - 1e-9:
             return None
         if self.require_toe_exit and abs(hypot(cx - toe_x, cy - toe_y) - R) > 0.1 * H:

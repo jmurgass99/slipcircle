@@ -30,13 +30,15 @@ class PseudoStaticAnalysis:
     ----------
     slope : Slope
     kh : float  horizontal seismic coefficient [dimensionless]
-    kv : float  vertical seismic coefficient (default = 0.5 × kh)
+    kv : float  vertical seismic coefficient (default 0); both directions are checked
     n_slices : int
     tol : float  convergence tolerance
 
     EN 1998-5 §4.1.3.3: F_H = 0,5·α·S·W, that is kh = 0,5·α·S with α = ag/g and S
     the soil factor; F_V = ±0,5·F_H (±0,33·F_H if avg/ag <= 0,6). The reduction
     factor r of §7.3.2.2 is for retaining walls, not for slopes.
+    NSR-10 is stricter: Table H.5.2-1 sets kh >= 0,80·amax for soils unless a site
+    amplification analysis is made. Do not combine ``from_ec8`` with its FS of 1,05.
     """
     slope: Slope
     kh: float
@@ -69,21 +71,33 @@ class PseudoStaticAnalysis:
         """
         Pseudo-static FS using modified Bishop formulation.
 
-        Modified slice weight: W* = W + Fv = (1 ± kv)W
-        Modified driving: add horizontal force moment Fh × arm
+        EN 1998-5 §4.1.3.3 asks for F_V in both directions, so |kv| is applied
+        upwards and downwards and the lower FS is returned (``kv_governing``:
+        positive upwards, negative downwards).
 
-        Bishop modified (Terzaghi 1950, Seed 1966):
-          FS = Σ [c'·b + (W·(1-kv) - u·b)·tan(φ')] / mα(FS)
+          FS = Σ [c'·b + (W·(1 ∓ kv) - u·b)·tan(φ')] / mα(FS)
                ─────────────────────────────────────────────────
-               Σ W·sin(α) + kh·Σ(W·cos(α))  ← horizontal adds to driving
+               Σ Wm·sin(α) + kh·Σ(W·cos(α))
+
+        Downwards, Wm = W·(1 + kv). Upwards, Wm = W: the relief of the driving
+        weight is not taken, which is on the safe side. W·kh acts at the slice base,
+        not at its centroid, also on the safe side.
         """
+        up = self._fs_one_way(surface, abs(self.kv))
+        if self.kv == 0 or up["FS"] is None:
+            return up
+        down = self._fs_one_way(surface, -abs(self.kv))
+        return down if down["FS"] is not None and down["FS"] < up["FS"] else up
+
+    def _fs_one_way(self, surface: CircularSurface, kv: float) -> dict:
+        """FS with a single direction of F_V (kv > 0 upwards)."""
         slices = self.slope.discretize_circle(surface, self.n_slices)
         if not slices:
             return {"FS": None, "error": "No valid slices"}
 
         # Driving moment
         M_d = sum(
-            s["weight_kN"] * sin(s["alpha_rad"])
+            s["weight_kN"] * max(1.0, 1.0 - kv) * sin(s["alpha_rad"])
             + self.kh * s["weight_kN"] * cos(s["alpha_rad"])
             for s in slices
         )
@@ -96,7 +110,7 @@ class PseudoStaticAnalysis:
             numerator = 0.0
             for s in slices:
                 alpha = s["alpha_rad"]
-                W  = s["weight_kN"] * (1 - self.kv)
+                W  = s["weight_kN"] * (1 - kv)
                 b  = s["width"]
                 c  = s["cohesion"]
                 phi = s["phi_rad"]
@@ -119,6 +133,7 @@ class PseudoStaticAnalysis:
             "FS": round(FS, 4),
             "kh": self.kh,
             "kv": self.kv,
+            "kv_governing": kv,
             "n_slices": len(slices),
             "iterations": iteration + 1,
             "converged": abs(FS - FS_old) < self.tol,

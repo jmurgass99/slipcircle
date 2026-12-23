@@ -7,7 +7,8 @@ Fuentes:
   en (60, 60) y pie en (140, 20); la valida el caso seco, que se comprueba aparte.
 - ACADS 1(a): c' = 3 kPa, φ' = 19,6°, γ = 20; referencia 1,00, Bishop 0,987 (mismo manual,
   problema 1). Geometría también en figura: 1V:2H, H = 10 m.
-- Taylor (1937), φ = 0, β = 60°: N_s = γH/c = 5,24.
+- Taylor (1937), φ = 0, β = 60°: N_s = γH/c = 5,24. Comprobado minimizando la forma cerrada
+  c·R²·θ/ΣW·x fuera del paquete: 5,247.
 - El resto son integraciones de área o equilibrios escritos aquí, sin usar las dovelas
   del paquete.
 """
@@ -318,3 +319,95 @@ class TestJanbuSimplified:
         from slipcircle.janbu import janbu_f0
         sl = slices_from_circle(s, CircularSurface(0.0, 6.0, 10.0), 401)
         assert janbu_f0(s, sl) == pytest.approx(1.08125, abs=1e-3)
+
+
+class TestContrasteConXslope:
+    """Mismo círculo en xslope 1.2.1 (programa independiente, PyPI), 100 dovelas.
+
+    Los valores se obtuvieron ejecutándolo aparte; no es dependencia del paquete.
+    """
+
+    @staticmethod
+    def _slope(kind: str) -> tuple[Slope, CircularSurface]:
+        face = [(0.0, 0.0), (20.0, 10.0)]
+        if kind == "seco":
+            return _fk()
+        if kind == "ru":
+            return _fk(ru=0.25)
+        if kind == "piezometrica":
+            return _fk(water_model=PiezometricLine([(-140.0, 20.0), (0.0, 40.0)], 62.4))
+        if kind == "acads":
+            return (Slope(face, [SoilLayer("A", cohesion=3.0, friction_angle=19.6, unit_weight=20.0)], [50.0]),
+                    CircularSurface(3.0, 19.0, 19.1))
+        fill = SoilLayer("relleno", cohesion=5.0, friction_angle=25.0, unit_weight=20.0)
+        clay = SoilLayer("arcilla", cohesion=12.0, friction_angle=10.0, unit_weight=15.0)
+        return (Slope(face, [fill, clay], [0.0, 50.0], layer_reference="elevation"),
+                CircularSurface(6.0, 16.0, 20.0))
+
+    @pytest.mark.parametrize("kind, bishop, janbu, spencer", [
+        ("seco", 2.0756, 2.0216, 2.0719),
+        ("ru", 1.7592, 1.7110, 1.7574),
+        ("piezometrica", 1.8290, 1.8068, 1.8276),
+        ("acads", 1.0229, 1.0046, 1.0209),
+        ("estratos", 1.1114, 1.0760, 1.0915),
+    ])
+    def test_mismo_circulo(self, kind, bishop, janbu, spencer):
+        s, c = self._slope(kind)
+        for method, ref in ((BishopAnalysis, bishop), (JanbuAnalysis, janbu), (SpencerAnalysis, spencer)):
+            assert method(s, n_slices=100).factor_of_safety(c)["FS"] == pytest.approx(ref, rel=0.002), method
+
+    def test_piezometrica_publicada(self):
+        """Fredlund y Krahn, caso 5 en la tabla de Itasca: Bishop, Spencer y M-P dan 1,83."""
+        s, c = self._slope("piezometrica")
+        for method in (BishopAnalysis, SpencerAnalysis, MorgensternPriceAnalysis):
+            assert method(s, n_slices=100).factor_of_safety(c)["FS"] == pytest.approx(1.83, abs=0.006)
+
+
+class TestSismoVerticalEnLosDosSentidos:
+    """EN 1998-5 §4.1.3.3(5): F_V = ±0,5·F_H; gobierna el sentido desfavorable."""
+
+    @pytest.mark.parametrize("kv", [0.05, -0.05])
+    def test_phi_cero(self, kv):
+        """φ = 0, k_v hacia abajo: FS = c·R·θ / Σ W[(1 + k_v)·sen α + k_h·cos α], integrado aquí."""
+        c = CircularSurface(3.0, 19.0, 19.1)
+        s = Slope([(0.0, 0.0), (20.0, 10.0)],
+                  [SoilLayer("A", cohesion=30.0, friction_angle=0.0, unit_weight=20.0)], [50.0])
+        x = np.linspace(c.cx - c.R, c.cx + c.R, 400001)
+        yb = c.cy - np.sqrt(np.maximum(c.R ** 2 - (x - c.cx) ** 2, 0.0))
+        h = np.clip(np.clip(x / 2, 0.0, 10.0) - yb, 0.0, None)
+        inside = x[h > 0]
+        theta = math.asin((inside[-1] - c.cx) / c.R) - math.asin((inside[0] - c.cx) / c.R)
+        sa = (x - c.cx) / c.R
+        drive = np.sum(20.0 * h * (1.05 * sa + 0.1 * np.sqrt(1 - np.minimum(sa ** 2, 1.0)))) * (x[1] - x[0])
+        r = PseudoStaticAnalysis(s, kh=0.1, kv=kv, n_slices=200).factor_of_safety(c)
+        assert r["FS"] == pytest.approx(30.0 * c.R * theta / drive, rel=0.003)
+        assert r["kv_governing"] == -0.05
+
+    def test_nunca_por_encima_de_xslope(self):
+        """c-φ, k_h = 0,10: xslope da 0,8261 con k_v hacia abajo y 0,8236 hacia arriba."""
+        s, c = TestContrasteConXslope._slope("acads")
+        for kv in (0.05, -0.05):
+            assert PseudoStaticAnalysis(s, kh=0.1, kv=kv, n_slices=100).factor_of_safety(c)["FS"] <= 0.8236
+
+
+@pytest.mark.parametrize("beta, m", [(53.0, 0.181), (60.0, 0.191), (75.0, 0.219), (90.0, 0.261)])
+def test_taylor_forma_cerrada(beta, m):
+    """Número de Taylor c/(γH) con φ = 0: el paquete da FS = 1 en el círculo crítico por el pie.
+
+    Los círculos salen de minimizar c·R²·θ/ΣW·x fuera del paquete, que reproduce 0,1803,
+    0,1906, 0,2191 y 0,2610.
+    """
+    cx, cy = {53.0: (0.20797, 1.43816), 60.0: (0.01439, 1.47385), 75.0: (-0.47295, 1.65944),
+              90.0: (-1.40700, 2.20509)}[beta]
+    run = 1.0 / math.tan(math.radians(beta)) if beta < 90 else 1e-6
+    s = Slope([(0.0, 0.0), (run, 1.0)], [SoilLayer("A", cohesion=20.0 * m, friction_angle=0.0, unit_weight=20.0)], [50.0])
+    fs = BishopAnalysis(s, n_slices=400).factor_of_safety(CircularSurface(cx, cy, math.hypot(cx, cy)))["FS"]
+    assert fs == pytest.approx(1.0, rel=0.006)
+
+
+@pytest.mark.parametrize("beta, m", [(60.0, 0.191), (75.0, 0.219), (90.0, 0.261)])
+def test_taylor_busqueda(beta, m):
+    """La búsqueda llega a FS = 1: ni se queda en el corte vertical ni suma la cuña de delante del pie."""
+    run = 1.0 / math.tan(math.radians(beta)) if beta < 90 else 1e-6
+    s = Slope([(0.0, 0.0), (run, 1.0)], [SoilLayer("A", cohesion=20.0 * m, friction_angle=0.0, unit_weight=20.0)], [50.0])
+    assert CriticalSurfaceSearch(s, n_slices=60).search()["critical_FS"] == pytest.approx(1.0, abs=0.015)

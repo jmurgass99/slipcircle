@@ -8,10 +8,13 @@ Correcciones que cambian resultados. Los valores de contraste están en `tests/t
 - Dovelas: se añade un borde donde la superficie de rotura cambia de estrato; antes el FS saltaba varios puntos porcentuales según `n_slices`.
 - r_u: Bishop, Janbu simplificado y el pseudo-estático lo ignoraban. Fredlund y Krahn con r_u = 0,25: Bishop daba 2,076 (publicado 1,766).
 - `Slope.water_model`: la línea piezométrica y `RuModel` llegan ya a todos los métodos.
-- Janbu simplificado: faltaba un cos α en el denominador y f0 era constante. Ahora f0 = 1 + b1·[d/L − 1,4·(d/L)²]. ACADS 1(a) da 0,99 (publicado 0,990).
+- Janbu simplificado: faltaba un cos α en el denominador y f0 era constante. Ahora f0 = 1 + b1·[d/L − 1,4·(d/L)²]. ACADS 1(a) da 0,985 (publicado 0,990). f0 multiplica el F0 ya convergido; al meterlo en la iteración el FS salía hasta un 1,6 % alto.
 - Búsqueda: usa el pie y la coronación de la cara del talud, no los extremos del perfil; `require_toe_exit` pasa a `False`; refina con Nelder-Mead; avisa con `limited_by_depth`. ACADS 1(a) con terreno llano delante del pie: 1,22 → 0,98.
 - `newmark_displacement(ag_peak, surface=... | ky=...)`: calcula k_y sobre la superficie. Antes usaba el k_h del análisis y no dependía del talud. **Cambia la firma**: desaparecen `FS_yield` y `duration`.
 - `from_ec8` avisa si r ≠ 1: ese factor es de muros de contención.
+- `PseudoStaticAnalysis` comprueba k_v en los dos sentidos y devuelve el peor (`kv_governing`). Con φ = 0 el FS no dependía de k_v; con k_v negativo salía más alto que sin él.
+- Taludes de más de unos 60°: el círculo por el pie arrastraba la cuña enterrada delante del pie, que no desliza (β = 75° y 90°, FS alto), y la búsqueda aceptaba círculos con el centro bajo la coronación, rematados en un corte vertical (β = 90°, FS = 0,82 en vez de 1,00). Ahora da 1,00 con los números de Taylor para 60°, 75° y 90°.
+- `fs_by_code`: referencias corregidas (NSR-10 Tabla H.2.4-1) y condiciones de uso de cada mínimo. Los valores no cambian.
 - Geosintéticos: solo cuenta el corte del lado resistente, con el anclaje de ese lado y el de la masa deslizante (`facing_capacity`). Bulones: anclaje desde el corte de salida y fuerza por metro según `spacing_h`.
 - API: `layer_reference`, `piezometric_line` y `limit_m`.
 - **Desaparecen** `acceptable_EC7` (solo comparaba FS ≥ 1,5) y `acceptable_EC8` (ahora `within_limit`, con límite explícito).
