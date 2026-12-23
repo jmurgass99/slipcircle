@@ -89,6 +89,7 @@ def slope_from_foundation_spec(
     *,
     water_table_y: float | None = None,
     surcharge: float = 0.0,
+    layer_reference: str = "surface",
 ) -> Slope:
     """Construye un ``Slope`` listo para analisis LEM a partir de capas FD.
 
@@ -108,6 +109,7 @@ def slope_from_foundation_spec(
         layer_depths=depths,
         water_table_y=water_table_y,
         surcharge=surcharge,
+        layer_reference=layer_reference,
     )
 
 

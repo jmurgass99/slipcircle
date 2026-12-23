@@ -39,7 +39,7 @@ def main() -> None:
     print(f"\nFS mínimo entre mallas: {lo:.3f} – {hi:.3f}; horquilla publicada 1,30 – 1,40 → "
           f"{'dentro' if lo >= 1.30 else f'{(1.30 - lo) / 1.30:.1%} por debajo del límite inferior'}"
           f"{'' if lo >= 1.30 or hi < 1.30 else ' en la malla más desfavorable; el resto dentro'}")
-    print(f"acceptable_EC7 (FS ≥ 1,5 con parámetros característicos): {res['acceptable_EC7']}")
+    print(f"FS ≥ 1,5 con parámetros característicos: {res['critical_FS'] >= 1.5}")
 
 
 if __name__ == "__main__":

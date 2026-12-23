@@ -1,8 +1,9 @@
 """
-Diseño de drenes en taludes según Casagrande (idea #12).
+Drenes horizontales en taludes: estimación SIN FUENTE VERIFICADA.
 
-Calcula caudal drenado por drenes horizontales (drilled drains) usando
-la ecuación de Casagrande para flujo en talud saturado:
+No se ha localizado la fórmula en Casagrande ni en otra referencia, y la
+permeabilidad se cancela al calcular el número de drenes. ``design_drains`` avisa
+con ``UserWarning``; no debe usarse para dimensionar. La fórmula es:
 
     Q_per_drain = k * H * L * factor
 
@@ -14,6 +15,7 @@ Pure Python — multi-code agnóstico (físico).
 """
 from dataclasses import dataclass
 import math
+import warnings
 
 
 @dataclass(frozen=True)
@@ -36,6 +38,8 @@ class DrainDesignResult:
 
 
 def design_drains(inp: DrainDesignInput) -> DrainDesignResult:
+    warnings.warn("design_drains usa una fórmula sin fuente verificada: no dimensiones con ella",
+                  UserWarning, stacklevel=2)
     if inp.k_m_s <= 0 or inp.slope_height_m <= 0:
         raise ValueError("k y H > 0 requeridos")
     if inp.target_drawdown_m <= 0:

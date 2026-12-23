@@ -128,6 +128,8 @@ class BishopAnalysis:
             "n_slices": len(slices),
             "iterations": iteration + 1,
             "converged": abs(FS - FS_old) < self.tol * 100,
+            "m_alpha_min": min(cos(s["alpha_rad"]) + sin(s["alpha_rad"]) * tan(s["phi_rad"]) / FS
+                               for s in slices) if FS else 0.0,
             "surface": {
                 "cx": surface.cx,
                 "cy": surface.cy,

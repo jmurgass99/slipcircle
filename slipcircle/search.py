@@ -1,32 +1,59 @@
 """
-search.py — Grid search for the critical circular failure surface.
+search.py — Search for the critical circular failure surface.
+
+A coarse grid of centres and radii followed by a Nelder-Mead refinement from the
+best grid circles. Without the refinement the grid alone missed the minimum by
+5-25 % on published benchmarks (ACADS 1(a), Taylor).
 """
 from __future__ import annotations
-import numpy as np
+
 from dataclasses import dataclass
-from .geometry import Slope, CircularSurface
+from math import hypot
+
+import numpy as np
+from scipy.optimize import minimize
+
 from .bishop import BishopAnalysis
+from .geometry import CircularSurface, Slope
 from .janbu import JanbuAnalysis
 from .janbu_generalized import JanbuGeneralizedAnalysis
-from .spencer import SpencerAnalysis
 from .morgenstern_price import MorgensternPriceAnalysis
+from .spencer import SpencerAnalysis
+
+_METHODS = {
+    "bishop": (BishopAnalysis, "Bishop Simplified"),
+    "spencer": (SpencerAnalysis, "Spencer"),
+    "morgenstern_price": (MorgensternPriceAnalysis, "Morgenstern-Price"),
+    "janbu": (JanbuAnalysis, "Janbu Simplified"),
+    "janbu_generalized": (JanbuGeneralizedAnalysis, "Janbu Generalized"),
+}
+_ALIASES = {"mp": "morgenstern_price"}
+_DIRECT = ("bishop", "janbu")      # baratos: se evalúan en toda la malla
+_N_SCREENED = 12                   # círculos preseleccionados con Bishop para los demás
+_M_ALPHA_MIN = 0.2                 # por debajo, la normal de Bishop en el pie no es fiable
+_INVALID = 1e6
 
 
 @dataclass
 class CriticalSurfaceSearch:
     """
-    Grid search for the minimum FS circular failure surface.
-
-    Searches over a grid of circle centers and radii to find the
-    critical surface with the lowest factor of safety.
+    Search for the minimum FS circular failure surface.
 
     Parameters
     ----------
-    slope : Slope
-    method : str  'bishop' (default)
+    slope : Slope  must rise towards +x (see ``Slope.mirrored``)
+    method : str  'bishop' (default), 'spencer', 'morgenstern_price', 'janbu' or
+        'janbu_generalized'. Except for 'bishop' and 'janbu', which are
+        fast, the grid is screened with Bishop and the method is
+        applied to the best circles and to the refinement.
     n_slices : int  slices for stability calculation
     n_cx, n_cy : int  grid points in x and y for circle centers
     n_R : int  number of radii to try per center
+    max_depth_below_toe : float  deepest point allowed, as a multiple of the slope
+        height. If the result has ``limited_by_depth`` the minimum may be deeper.
+    require_toe_exit : bool  only circles through the toe (within 0.1·H). It leaves
+        out base and face failures, so it is off by default.
+    refine : bool  Nelder-Mead from the best grid circles
     """
     slope: Slope
     method: str = "bishop"
@@ -34,180 +61,159 @@ class CriticalSurfaceSearch:
     n_cx: int = 10
     n_cy: int = 10
     n_R: int = 8
-    max_depth_below_toe: float = 0.5  # multiple of slope height; limits base failures
-    require_toe_exit: bool = True     # circle must exit at or near the toe
+    max_depth_below_toe: float = 0.5
+    require_toe_exit: bool = False
+    refine: bool = True
 
+    # ------------------------------------------------------------------
+    def _method_key(self) -> str:
+        key = self.method.strip().lower().replace("-", "_")
+        key = _ALIASES.get(key, key)
+        if key not in _METHODS:
+            raise ValueError(f"Unsupported search method {self.method!r}. Use one of {sorted(_METHODS)}.")
+        return key
+
+    def _fs(self, analyzer, cx: float, cy: float, R: float) -> float | None:
+        """FS of an admissible circle; None if it is not one or the FS is not reliable."""
+        toe_x, toe_y = self.slope.face_toe
+        H = self._height()
+        if R <= 0 or cy <= self.slope.ground_y(cx) + 0.1:
+            return None
+        if cy < self.slope.ground_y(cx + R):
+            return None  # el arco no llega al terreno: quedaría un corte vertical sin resistencia
+        if cy - R < toe_y - self.max_depth_below_toe * H - 1e-9:
+            return None
+        if self.require_toe_exit and abs(hypot(cx - toe_x, cy - toe_y) - R) > 0.1 * H:
+            return None
+        surface = CircularSurface(cx, cy, R)
+        extent = self.slope.circle_ground_extent(surface)
+        if extent is None or extent[1] - extent[0] < 0.5 * H:
+            return None
+        result = analyzer.factor_of_safety(surface)
+        fs = result.get("FS")
+        if fs is None or not np.isfinite(fs) or fs <= 0.0 or not result.get("converged", True):
+            return None
+        if result.get("m_alpha_min", 1.0) < _M_ALPHA_MIN:
+            return None
+        return float(fs)
+
+    def _height(self) -> float:
+        return self.slope.face_crest[1] - self.slope.face_toe[1]
+
+    def _radii(self, cx: float, cy: float) -> np.ndarray:
+        toe_x, toe_y = self.slope.face_toe
+        H = self._height()
+        if self.require_toe_exit:
+            return hypot(cx - toe_x, cy - toe_y) + 0.1 * H * np.linspace(-1.0, 1.0, self.n_R)
+        xs = np.linspace(self.slope.toe[0], self.slope.crest[0], 401)
+        ys = np.interp(xs, *self.slope._profile_arr.T)
+        r_min = float(np.min(np.hypot(xs - cx, ys - cy)))
+        r_max = cy - toe_y + self.max_depth_below_toe * H
+        if r_max <= r_min:
+            return np.empty(0)
+        return np.linspace(r_min, r_max, self.n_R + 1)[1:]
+
+    def _refine(self, analyzer, start: tuple[float, float, float]) -> tuple[float, tuple] | None:
+        def objective(v: np.ndarray) -> float:
+            fs = self._fs(analyzer, *map(float, v))
+            return _INVALID if fs is None else fs
+
+        x0 = np.array(start, dtype=float)
+        step = 0.1 * self._height()
+        # El radio crece menos que el centro: así el símplex no nace fuera del límite de fondo.
+        simplex = np.array([x0, x0 + [step, 0, 0], x0 + [0, step, step], x0 + [0, 0, -step]])
+        opt = minimize(objective, x0, method="Nelder-Mead",
+                       options={"maxiter": 150, "xatol": 1e-3 * self._height(), "fatol": 1e-4,
+                                "initial_simplex": simplex})
+        return None if opt.fun >= _INVALID else (float(opt.fun), tuple(map(float, opt.x)))
+
+    def _result(self, label: str, fs: float, circle: tuple[float, float, float]) -> dict:
+        cx, cy, R = circle
+        H = self._height()
+        floor = self.slope.face_toe[1] - self.max_depth_below_toe * H
+        return {
+            "method": label,
+            "critical_FS": round(fs, 4),
+            "critical_surface": {"cx": round(cx, 3), "cy": round(cy, 3), "R": round(R, 3)},
+            "limited_by_depth": bool(cy - R <= floor + 0.02 * H),
+        }
+
+    # ------------------------------------------------------------------
     def search(self, verbose: bool = False) -> dict:
         """
-        Perform grid search over circle centers and radii.
+        Grid search over circle centers and radii, refined with Nelder-Mead.
 
-        The search domain is:
-          - Centers: x from toe to crest, y from crest to 1.5×height above crest
-          - Radii: from H/2 to 2H
+        Centres go from half a height outside the toe to half a height behind the
+        crest edge, and from 0.2·H above the crest up to 2·H or the length of the
+        face. Radii go from tangent to the ground to tangent to the depth limit.
 
         Returns
         -------
-        dict with critical FS, critical surface parameters, and all results.
+        dict with critical FS, critical surface parameters, and the best grid results.
         """
-        toe_x, toe_y = self.slope.toe
-        crest_x, crest_y = self.slope.crest
-        H = self.slope.height
+        key = self._method_key()
+        cls, label = _METHODS[key]
+        n_tried = self.n_cx * self.n_cy * self.n_R
+        H = self._height()
+        if H <= 0:
+            return {"critical_FS": None, "n_surfaces_tried": n_tried, "n_valid": 0,
+                    "error": "The slope must rise towards +x: use slope.mirrored()"}
 
-        # Grid of centers: extend laterally beyond toe/crest by 0.5H, and
-        # vertically from just above crest to 2H above. Critical circles
-        # for typical slopes have centres above the crest.
-        margin = 0.5 * max(H, 1.0)
-        cx_range = np.linspace(toe_x - margin, crest_x + margin, self.n_cx)
-        cy_range = np.linspace(crest_y + 0.2 * H, crest_y + 2.0 * max(H, 1.0), self.n_cy)
-        R_range  = np.linspace(max(H * 0.6, 1.0), H * 2.5, self.n_R)
+        analyzer = cls(self.slope, n_slices=self.n_slices)
+        screen = analyzer if key in _DIRECT else BishopAnalysis(self.slope, n_slices=self.n_slices)
+        (toe_x, _), (crest_x, crest_y) = self.slope.face_toe, self.slope.face_crest
+        found = []
+        for cx in np.linspace(toe_x - 0.5 * H, crest_x + 0.5 * H, self.n_cx):
+            for cy in np.linspace(crest_y + 0.2 * H, crest_y + max(2.0 * H, crest_x - toe_x), self.n_cy):
+                for R in self._radii(float(cx), float(cy)):
+                    fs = self._fs(screen, float(cx), float(cy), float(R))
+                    if fs is not None:
+                        found.append((fs, (float(cx), float(cy), float(R))))
+        n_valid = len(found)
+        found.sort()
+        if screen is not analyzer:
+            rated = [(self._fs(analyzer, *c), c) for _, c in found[:_N_SCREENED]]
+            found = sorted((fs, c) for fs, c in rated if fs is not None)
+        if not found:
+            return {"critical_FS": None, "error": "No valid failure surfaces found",
+                    "n_surfaces_tried": n_tried, "n_valid": n_valid}
 
-        method_key = self.method.strip().lower()
-        if method_key == "bishop":
-            analyzer = BishopAnalysis(self.slope, n_slices=self.n_slices)
-            method_label = "Bishop Simplified (grid search)"
-        elif method_key == "spencer":
-            analyzer = SpencerAnalysis(self.slope, n_slices=self.n_slices)
-            method_label = "Spencer (grid search)"
-        elif method_key in ("morgenstern_price", "morgenstern-price", "mp"):
-            analyzer = MorgensternPriceAnalysis(self.slope, n_slices=self.n_slices)
-            method_label = "Morgenstern-Price (grid search)"
-        elif method_key == "janbu":
-            analyzer = JanbuAnalysis(self.slope, n_slices=self.n_slices)
-            method_label = "Janbu Simplified (grid search)"
-        elif method_key in ("janbu_generalized", "janbu-generalized"):
-            analyzer = JanbuGeneralizedAnalysis(self.slope, n_slices=self.n_slices)
-            method_label = "Janbu Generalized (grid search)"
-        else:
-            raise ValueError(
-                f"Unsupported search method {self.method!r}. "
-                "Use 'bishop', 'spencer', 'morgenstern_price', 'janbu' or 'janbu_generalized'."
-            )
-
-        best_FS  = float("inf")
-        best_surf = None
-        results   = []
-        n_valid   = 0
-
-        from .slices import slices_from_circle
-        for cx in cx_range:
-            for cy in cy_range:
-                for R in R_range:
-                    surface = CircularSurface(cx, cy, R)
-                    # Discard circles whose centre is below ground or that do
-                    # not span enough of the slope (trivial shallow slips).
-                    if cy <= self.slope.ground_y(cx) + 0.1:
-                        continue
-                    # Limit base failures: bottom of circle not deeper than
-                    # max_depth_below_toe * H below toe elevation.
-                    if (cy - R) < toe_y - self.max_depth_below_toe * H:
-                        continue
-                    sl = slices_from_circle(self.slope, surface, self.n_slices)
-                    if len(sl) < 0.5 * self.n_slices:
-                        continue
-                    span = sl[-1]["x_right"] - sl[0]["x_left"]
-                    if span < 0.5 * H:
-                        continue
-                    # Optional: require the circle to pass near the toe point
-                    # (within ~5% H tolerance). This restricts the search to
-                    # toe failures, where most LEM critical circles for
-                    # homogeneous c'-φ' slopes are found.
-                    if self.require_toe_exit:
-                        d_toe = ((cx - toe_x) ** 2 + (cy - toe_y) ** 2) ** 0.5
-                        if abs(d_toe - R) > 0.1 * H:
-                            continue
-                    result = analyzer.factor_of_safety(surface)
-                    if result["FS"] is None:
-                        continue
-                    n_valid += 1
-                    fs = result["FS"]
-                    results.append({
-                        "cx": round(cx, 2), "cy": round(cy, 2),
-                        "R": round(R, 2), "FS": round(fs, 4)
-                    })
-                    if 0.3 < fs < best_FS:
-                        best_FS = fs
-                        best_surf = surface
-
-        if best_surf is None:
-            return {
-                "critical_FS": None,
-                "error": "No valid failure surfaces found",
-                "n_surfaces_tried": self.n_cx * self.n_cy * self.n_R,
-                "n_valid": n_valid,
-            }
-
+        best = found[0]
+        if self.refine:
+            for _, circle in self._starts(found, 3 if key in _DIRECT else 1):
+                refined = self._refine(analyzer, circle)
+                if refined is not None and refined[0] < best[0]:
+                    best = refined
         return {
-            "method": method_label,
-            "critical_FS": round(best_FS, 4),
-            "critical_surface": {
-                "cx": round(best_surf.cx, 3),
-                "cy": round(best_surf.cy, 3),
-                "R":  round(best_surf.R, 3),
-            },
-            "n_surfaces_tried": self.n_cx * self.n_cy * self.n_R,
+            **self._result(f"{label} (grid search)", *best),
+            "n_surfaces_tried": n_tried,
             "n_valid": n_valid,
-            "all_results": sorted(results, key=lambda r: r["FS"])[:20],  # top 20
-            "acceptable_EC7": best_FS >= 1.5,
+            "all_results": [{"cx": round(c[0], 2), "cy": round(c[1], 2), "R": round(c[2], 2),
+                             "FS": round(fs, 4)} for fs, c in found[:20]],
         }
+
+    def _starts(self, found: list, n: int) -> list:
+        """Mejores círculos de la malla con fondos distintos (pie, cara y base)."""
+        starts: list = []
+        for fs, c in found:
+            if all(abs((c[1] - c[2]) - (s[1] - s[2])) > 0.15 * self._height() for _, s in starts):
+                starts.append((fs, c))
+                if len(starts) == n:
+                    break
+        return starts
 
     def optimize_circle(self, initial_surface: CircularSurface | None = None) -> dict:
-        """Refine critical circular surface using Nelder-Mead local optimization."""
-        from scipy.optimize import minimize
-        from .slices import slices_from_circle
-
+        """Refine a circle with Nelder-Mead; without ``initial_surface`` it is ``search``."""
+        key = self._method_key()
+        cls, label = _METHODS[key]
         if initial_surface is None:
-            grid_res = self.search()
-            if grid_res.get("critical_FS") is None:
-                return grid_res
-            cs = grid_res["critical_surface"]
-            x0 = np.array([cs["cx"], cs["cy"], cs["R"]], dtype=float)
-        else:
-            x0 = np.array([initial_surface.cx, initial_surface.cy, initial_surface.R], dtype=float)
-
-        method_key = self.method.strip().lower()
-        if method_key == "bishop":
-            analyzer = BishopAnalysis(self.slope, n_slices=self.n_slices)
-        elif method_key == "spencer":
-            analyzer = SpencerAnalysis(self.slope, n_slices=self.n_slices)
-        elif method_key in ("morgenstern_price", "morgenstern-price", "mp"):
-            analyzer = MorgensternPriceAnalysis(self.slope, n_slices=self.n_slices)
-        elif method_key == "janbu":
-            analyzer = JanbuAnalysis(self.slope, n_slices=self.n_slices)
-        else:
-            analyzer = JanbuGeneralizedAnalysis(self.slope, n_slices=self.n_slices)
-
-        toe_x, toe_y = self.slope.toe
-        H = self.slope.height
-
-        def _obj(vec: np.ndarray) -> float:
-            cx, cy, R = float(vec[0]), float(vec[1]), float(vec[2])
-            if R <= 0.5 * H or cy <= self.slope.ground_y(cx) + 0.1:
-                return 1e6
-            if (cy - R) < toe_y - self.max_depth_below_toe * H:
-                return 1e6
-            surf = CircularSurface(cx, cy, R)
-            sl = slices_from_circle(self.slope, surf, self.n_slices)
-            if len(sl) < 0.5 * self.n_slices:
-                return 1e6
-            res = analyzer.factor_of_safety(surf)
-            fs = res.get("FS")
-            if fs is None or not np.isfinite(fs) or fs <= 0.3:
-                return 1e6
-            return float(fs)
-
-        opt = minimize(_obj, x0, method="Nelder-Mead", options={"maxiter": 60, "xatol": 1e-2, "fatol": 1e-4})
-        best_cx, best_cy, best_R = float(opt.x[0]), float(opt.x[1]), float(opt.x[2])
-        best_fs = float(opt.fun)
-        return {
-            "method": f"{self.method} (Nelder-Mead)",
-            "critical_FS": round(best_fs, 4),
-            "critical_surface": {
-                "cx": round(best_cx, 3),
-                "cy": round(best_cy, 3),
-                "R": round(best_R, 3),
-            },
-            "acceptable_EC7": best_fs >= 1.5,
-        }
+            return self.search()
+        analyzer = cls(self.slope, n_slices=self.n_slices)
+        start = (initial_surface.cx, initial_surface.cy, initial_surface.R)
+        best = self._refine(analyzer, start) if self._height() > 0 else None
+        if best is None:
+            return {"critical_FS": None, "error": "No valid failure surfaces near initial_surface"}
+        return self._result(f"{label} (Nelder-Mead)", *best)
 
 
 def grid_search(slope: Slope, method: str = "bishop", **kwargs) -> dict:

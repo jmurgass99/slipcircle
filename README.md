@@ -10,9 +10,9 @@ Estabilidad de taludes por equilibrio límite: Fellenius, Bishop, Janbu, Spencer
 ## Qué hace
 
 - Factor de seguridad por el método de las dovelas sobre superficies circulares y poligonales, y búsqueda del círculo crítico.
-- Presión de poros por freático, línea piezométrica o r_u, y sobrecarga en coronación.
+- Presión de poros por freático, línea piezométrica o r_u (`Slope(water_model=...)`), y sobrecarga en coronación.
 - Pseudo-estático con los coeficientes de EN 1998-5 y desplazamiento permanente (Newmark, Bray-Travasarou).
-- Refuerzo con geosintéticos y bulones, y drenes horizontales de anteproyecto.
+- Refuerzo con geosintéticos y bulones, con separación horizontal entre bulones.
 - Los métodos iterativos devuelven `converged`: si es `False`, el FS es la mejor estimación y no un resultado válido.
 
 ## Instalación

@@ -10,6 +10,7 @@ from typing import Sequence
 
 from ..geometry import Slope, CircularSurface
 from ..soil_profile import SoilLayer
+from ..water import PiezometricLine
 from ..exceptions import GeometryError, GeotechError
 
 
@@ -32,6 +33,8 @@ class SlopeSpec:
     layers: tuple[SoilLayerSpec, ...]
     water_table_y: float | None = None
     surcharge: float = 0.0
+    layer_reference: str = "surface"
+    piezometric_line: tuple[tuple[float, float], ...] | None = None
 
 
 @dataclass(frozen=True)
@@ -62,6 +65,8 @@ def build_slope(spec: SlopeSpec) -> Slope:
         return Slope(
             profile=profile, layers=layers, layer_depths=depths,
             water_table_y=spec.water_table_y, surcharge=spec.surcharge,
+            layer_reference=spec.layer_reference,
+            water_model=PiezometricLine(spec.piezometric_line) if spec.piezometric_line else None,
         )
     except ValueError as exc:
         raise GeotechError(str(exc)) from exc

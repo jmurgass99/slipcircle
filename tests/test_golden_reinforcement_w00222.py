@@ -31,8 +31,9 @@ x∈[0,30], T_allow=50 kN/m, tau_bond=30 kPa.
 
 Comprobaciones a mano del corte y del anclaje:
   y=0: disc = R²-(cy)² = 576-484 = 92 -> x = 15 ± 9.5917 -> corta el círculo
-  en x=5.408 (dentro de [0,30]).  L_anclada = max(5.408, 24.592) = 24.59 m
-  -> T_po = 2·30·24.59 = 1476 kN/m >> 50 -> gobierna T_allow = 50 kN/m.
+  en x=5.408 y x=24.592.  Retiene la masa el corte derecho (el izquierdo está
+  del lado del pie): L_anclada = 30 - 24.592 = 5.408 m
+  -> T_po = 2·30·5.408 = 324.5 kN/m >> 50 -> gobierna T_allow = 50 kN/m.
 """
 from __future__ import annotations
 
@@ -101,9 +102,9 @@ class TestGeotextileBishopW00222:
         assert fs_r > fs0
 
     def test_design_force_governed_by_T_allow(self):
-        """Anclaje sobrado: T_po = 2·30·24.59 = 1476 >> 50 -> gobierna
+        """Anclaje sobrado: T_po = 2·30·5.408 = 324.5 >> 50 -> gobierna
         T_allow (aritmética a mano del docstring)."""
         geo = _geotextile()
         xi = geo.intersect_circle(_surface())
-        assert xi == pytest.approx(5.4083, abs=2e-3)  # 15 - sqrt(92)
+        assert xi == pytest.approx(24.5917, abs=2e-3)  # 15 + sqrt(92)
         assert geo.design_force(xi, sigma_n=50.0) == pytest.approx(50.0)

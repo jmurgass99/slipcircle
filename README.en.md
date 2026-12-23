@@ -10,9 +10,9 @@ Slope stability by limit equilibrium: Fellenius, Bishop, Janbu, Spencer and Morg
 ## What it does
 
 - Factor of safety by the method of slices on circular and polygonal surfaces, and critical-circle search.
-- Pore pressure from a water table, a piezometric line or r_u, and surcharge at the crest.
+- Pore pressure from a water table, a piezometric line or r_u (`Slope(water_model=...)`), and surcharge at the crest.
 - Pseudo-static analysis with the EN 1998-5 coefficients and permanent displacement (Newmark, Bray-Travasarou).
-- Reinforcement with geosynthetics and soil nails, and preliminary horizontal drains.
+- Reinforcement with geosynthetics and soil nails, with horizontal nail spacing.
 - The iterative methods return `converged`: if it is `False`, the FS is the best estimate and not a valid result.
 
 ## Install

@@ -7,10 +7,11 @@ Three models are provided:
 * ``PiezometricLine``       — piecewise-linear piezometric surface y_w(x).
 * ``RuModel``               — constant ru = u / (γ·h) applied to every slice.
 
+Pass any of them as ``Slope(..., water_model=...)`` and every method uses it.
+
 Each model exposes a ``u(x, y)`` method returning the pore pressure [kPa] at
-the base of a slice.  ``RuModel`` ignores (x, y) and is intended to be passed
-along with the slice height; use ``RuModel.u_from_slice(slice_dict)`` in that
-case.
+the base of a slice.  ``RuModel`` needs the weight of the soil column instead:
+``u_from_column``.
 """
 from __future__ import annotations
 from dataclasses import dataclass
@@ -28,6 +29,9 @@ class HorizontalWaterTable:
 
     def u(self, x: float, y: float) -> float:
         return self.gamma_w * max(0.0, self.y_w - y)
+
+    def mirrored(self) -> "HorizontalWaterTable":
+        return self
 
 
 @dataclass
@@ -54,6 +58,10 @@ class PiezometricLine:
     def u(self, x: float, y: float) -> float:
         return self.gamma_w * max(0.0, self.y_w(x) - y)
 
+    def mirrored(self) -> "PiezometricLine":
+        """Línea reflejada (x → −x), para ``Slope.mirrored``."""
+        return PiezometricLine([(-x, y) for x, y in self.points], self.gamma_w)
+
 
 @dataclass
 class RuModel:
@@ -69,6 +77,10 @@ class RuModel:
     def u(self, x: float, y: float) -> float:
         # Fallback: cannot compute without h; returns 0.
         return 0.0
+
+    def u_from_column(self, q_soil: float) -> float:
+        """u = r_u · σ_v, con ``q_soil`` el peso del suelo por unidad de anchura [kPa]."""
+        return self.ru * q_soil
 
     def u_from_slice(self, sl: dict) -> float:
         return self.ru * sl["weight_kN"] / max(sl["width"], 1e-6)

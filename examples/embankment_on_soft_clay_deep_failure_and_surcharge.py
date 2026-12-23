@@ -1,9 +1,9 @@
 """Terraplén sobre arcilla blanda: rotura profunda por la base y efecto de una sobrecarga en coronación.
 
 Terraplén de 6 m (1V:1,5H) de relleno granular (c' = 2 kPa, φ' = 32°, γ = 20) sobre arcilla
-blanda no drenada (c_u = 20 kPa, φ = 0, γ = 17). La búsqueda por defecto obliga a que el
-círculo salga por el pie; con `require_toe_exit=False` y `max_depth_below_toe=1.0` se
-permiten círculos profundos que cortan la arcilla, que son los críticos en este caso. Después
+blanda no drenada (c_u = 20 kPa, φ = 0, γ = 17). Se comparan los círculos que salen por el
+pie (`require_toe_exit=True`) con los profundos que cortan la arcilla
+(`max_depth_below_toe=1.0`), que son los críticos en este caso. Después
 se añade una sobrecarga uniforme de 20 kPa en coronación (`Slope.surcharge`).
 
 La interfaz relleno/arcilla es horizontal (y = 0) bajo todo el terraplén, así que el talud se
@@ -33,8 +33,8 @@ def main() -> None:
     parallel = Slope(profile=PROFILE, layers=LAYERS, layer_depths=[H, 20.0])
     print(f"Estrato en (x = -3, y = -2), delante del pie: elevation → {slope.layer_at_depth(-2.0, x=-3.0).name}; "
           f"surface con [H, 20] → {parallel.layer_at_depth(-2.0, x=-3.0).name}")
-    fs_toe, s_toe, n1 = search(slope)
-    fs_deep, s_deep, n2 = search(slope, require_toe_exit=False, max_depth_below_toe=1.0)
+    fs_toe, s_toe, n1 = search(slope, require_toe_exit=True)
+    fs_deep, s_deep, n2 = search(slope, max_depth_below_toe=1.0)
     print(f"Solo círculos que salen por el pie:      FS = {fs_toe:.3f}  centro ({s_toe.cx:.1f}, {s_toe.cy:.1f}) R = {s_toe.R:.1f}  ({n1} válidos)")
     print(f"Círculos profundos permitidos (base):    FS = {fs_deep:.3f}  centro ({s_deep.cx:.1f}, {s_deep.cy:.1f}) R = {s_deep.R:.1f}  ({n2} válidos)")
     y_min = s_deep.cy - s_deep.R

@@ -26,7 +26,7 @@ def main() -> None:
     slices = slope.discretize_circle(surf, N)
     driving = sum(s["weight_kN"] * (s["x_mid"] - CX) for s in slices)
     x_int = geo.intersect_circle(surf)
-    T = geo.design_force(x_int, sigma_n=0.0)
+    T = geo.design_force(x_int)
     print(f"Intersección geotextil-círculo en x = {x_int:.3f} m; fuerza de diseño T = {T:.1f} kN/m (gobierna T_adm)")
     print(f"Momento del refuerzo (reinforcement_moment) = {reinforcement_moment([geo], surf, slope):.1f} kN·m/m")
     print(f"FS sin refuerzo = {fs0:.4f}")
